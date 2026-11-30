@@ -43,7 +43,6 @@ import {
   clock,
   Details,
   Doc,
-  evaluationState,
   findFrame,
   importFiles,
   loadDetails,
@@ -52,6 +51,20 @@ import {
   transcriptFor,
   WindowData,
 } from "@/lib/data";
+
+import {
+  assessment,
+  evaluationLabels,
+  scoreComparable,
+} from "@/lib/evaluation";
+import {
+  sameSource,
+  sourceMismatch,
+  sceneSettings,
+  selectedExchanges,
+  matchingLine,
+  evidenceWindow,
+} from "@/lib/scene";
 
 function DevelopmentNotice() {
   if (process.env.NEXT_PUBLIC_DEPLOYMENT_CHANNEL !== "development") return null;
@@ -107,18 +120,30 @@ function Badge({
 }) {
   return <span className={`badge ${tone}`}>{children}</span>;
 }
-function EvaluationBadge({ score }: { score: Doc | null }) {
-  const state = evaluationState(score);
+function EvaluationBadge({ run }: { run: Run }) {
   return (
-    <Badge
-      tone={state === "valid" ? "green" : state === "failed" ? "amber" : ""}
-    >
-      {state === "valid"
-        ? `${score!.overall.toFixed(2)} / 5`
-        : state === "failed"
-          ? "Evaluation failed"
-          : "Not evaluated"}
-    </Badge>
+    <div className="evaluation-badges">
+      {(["understanding", "metadata"] as const).map((kind) => {
+        const { state, report } = assessment(run, kind);
+        return (
+          <Badge
+            key={kind}
+            tone={
+              state === "valid"
+                ? "green"
+                : ["failed", "stale", "degraded"].includes(state)
+                  ? "amber"
+                  : ""
+            }
+          >
+            {kind === "understanding" ? "Video" : "RecSys"} ·{" "}
+            {state === "valid"
+              ? `${report!.overall.toFixed(2)} / 5`
+              : evaluationLabels[state]}
+          </Badge>
+        );
+      })}
+    </div>
   );
 }
 export default function Home() {
@@ -138,6 +163,11 @@ export default function Home() {
     [loading, setLoading] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const [citation, setCitation] = useState<{
+    runId: string;
+    sceneId: number;
+    quote: string;
+  } | null>(null);
   const [sourceTarget, setSourceTarget] = useState("");
   const [sourceOpen, setSourceOpen] = useState(false),
     [search, setSearch] = useState(""),
@@ -146,7 +176,7 @@ export default function Home() {
   const available = runs;
   const run = available.find((r) => r.id === selected) || available[0];
   const other = available.find(
-    (r) => r.id === otherId && r.video === run?.video && r.id !== run?.id,
+    (r) => r.id === otherId && run && sameSource(r, run) && r.id !== run.id,
   );
 
   const viewEntries: ViewEntry[] =
@@ -253,7 +283,7 @@ export default function Home() {
         const compare = next.find(
           (r) =>
             r.manifest.run_id === q.get("compare") &&
-            r.video === (match || accepted[0]).video &&
+            sameSource(r, match || accepted[0]) &&
             r.id !== (match || accepted[0]).id,
         );
         setOtherId(compare?.id || "");
@@ -466,18 +496,22 @@ export default function Home() {
                 >
                   <option value="configuration">Sort: configuration</option>
                   <option value="run">Sort: run identity</option>
-                  <option value="score">Sort: valid score</option>
+                  <option value="score">Sort: RecSys score</option>
                 </select>
                 <ListFilter size={15} />
                 <select
-                  aria-label="Filter evaluation"
+                  aria-label="Filter RecSys evaluation"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 >
-                  <option value="all">All evaluations</option>
+                  <option value="all">All RecSys evaluations</option>
                   <option value="valid">Evaluated</option>
                   <option value="failed">Evaluation failed</option>
                   <option value="missing">Not evaluated</option>
+                  <option value="degraded">Degraded profile</option>
+                  <option value="unscored">Unscored</option>
+                  <option value="deferred">Deferred</option>
+                  <option value="stale">Inputs differ</option>
                 </select>
               </label>
             </div>
@@ -488,7 +522,7 @@ export default function Home() {
                     <th>Experiment / run</th>
                     <th>Video</th>
                     <th>Execution</th>
-                    <th>Evaluation</th>
+                    <th>Video / RecSys evaluation</th>
                     <th />
                   </tr>
                 </thead>
@@ -496,10 +530,10 @@ export default function Home() {
                   {[...available]
                     .sort((a, b) =>
                       sort === "score"
-                        ? (evaluationState(b.score) === "valid"
+                        ? (assessment(b).state === "valid"
                             ? b.score!.overall
                             : -1) -
-                          (evaluationState(a.score) === "valid"
+                          (assessment(a).state === "valid"
                             ? a.score!.overall
                             : -1)
                         : String(
@@ -515,8 +549,7 @@ export default function Home() {
                         `${r.label} ${r.video} ${r.config.experiment_id}`
                           .toLowerCase()
                           .includes(search.toLowerCase()) &&
-                        (filter === "all" ||
-                          evaluationState(r.score) === filter),
+                        (filter === "all" || assessment(r).state === filter),
                     )
                     .map((r) => (
                       <tr key={r.id}>
@@ -551,7 +584,7 @@ export default function Home() {
                           )}
                         </td>
                         <td>
-                          <EvaluationBadge score={r.score} />
+                          <EvaluationBadge run={r} />
                         </td>
                         <td>
                           <button
@@ -645,7 +678,15 @@ export default function Home() {
                     <span>·</span>
                     <span>{run.config.title || run.config.experiment_id}</span>
                     <span>·</span>
-                    <span>{run.config.interval_seconds || "—"}s windows</span>
+                    <span>
+                      {details?.vlm.interval_seconds ??
+                        details?.dialogue.interval_seconds ??
+                        (!run.historical
+                          ? run.config.interval_seconds
+                          : undefined) ??
+                        "—"}
+                      s windows
+                    </span>
                     {run.manifest.source_commit && (
                       <>
                         <span>·</span>
@@ -689,7 +730,7 @@ export default function Home() {
                     >
                       <option value="">Compare run</option>
                       {available
-                        .filter((r) => r.id !== run.id && r.video === run.video)
+                        .filter((r) => r.id !== run.id && sameSource(r, run))
                         .map((r) => (
                           <option key={r.id} value={r.id}>
                             {r.label}
@@ -722,7 +763,9 @@ export default function Home() {
                 <ArrowRight size={13} />
                 <span className="mono">{other.label}</span>
                 <span className="muted">
-                  Same video · shared window navigation
+                  {sourceMismatch(run, other)
+                    ? "Source fingerprints differ · verify the video inputs"
+                    : "Same video · shared window navigation"}
                   {run.config.experiment_id === other.config.experiment_id
                     ? " · same configuration"
                     : ""}
@@ -747,15 +790,24 @@ export default function Home() {
                     b={otherDetails}
                   />
                 )}
-                {!!details.warnings.length && (
+                {(details.warnings.length > 0 ||
+                  (otherDetails?.warnings.length || 0) > 0) && (
                   <details className="warnings">
                     <summary>
-                      {details.warnings.length} import/provenance{" "}
-                      {details.warnings.length === 1 ? "notice" : "notices"}
+                      {details.warnings.length +
+                        (otherDetails?.warnings.length || 0)}{" "}
+                      import/provenance notices
                     </summary>
-                    {details.warnings.map((w, i) => (
-                      <p key={i}>{w}</p>
-                    ))}
+                    {viewEntries.flatMap((entry, column) =>
+                      entry.details.warnings.map((warning, i) => (
+                        <p key={`${column}:${i}`}>
+                          {viewEntries.length > 1
+                            ? `${column === 0 ? "A" : "B"} · `
+                            : ""}
+                          {warning}
+                        </p>
+                      )),
+                    )}
                   </details>
                 )}
                 {tab === "Scenes" && (
@@ -825,6 +877,12 @@ export default function Home() {
                             run={run}
                             details={details}
                             window={currentWindow}
+                            citation={
+                              citation?.runId === run.id &&
+                              citation.sceneId === currentWindow.sceneId
+                                ? citation.quote
+                                : undefined
+                            }
                             onSource={() => {
                               setSourceTarget(run.id);
                               setSourceOpen(true);
@@ -836,6 +894,12 @@ export default function Home() {
                                   run={other}
                                   details={otherDetails}
                                   window={compareWindow}
+                                  citation={
+                                    citation?.runId === other.id &&
+                                    citation.sceneId === compareWindow.sceneId
+                                      ? citation.quote
+                                      : undefined
+                                  }
                                   onSource={() => {
                                     setSourceTarget(other.id);
                                     setSourceOpen(true);
@@ -874,7 +938,28 @@ export default function Home() {
                 )}
                 {tab === "Evaluation" && (
                   <main className="content-page evaluation-view">
-                    <EvaluationView entries={viewEntries} />
+                    <EvaluationView
+                      entries={viewEntries}
+                      onEvidence={(entry, evidence) => {
+                        const w = evidenceWindow(
+                          entry.details.windows,
+                          evidence,
+                        );
+                        if (!w) return;
+                        if (entry.run.id !== run.id) {
+                          setSelected(entry.run.id);
+                          setOtherId(run.id);
+                        }
+                        setIndex(entry.details.windows.indexOf(w));
+                        setCitation({
+                          runId: entry.run.id,
+                          sceneId: evidence.scene_id,
+                          quote: evidence.quote,
+                        });
+                        setTab("Scenes");
+                        window.scrollTo(0, 0);
+                      }}
+                    />
                   </main>
                 )}
                 {tab === "Performance" && (
@@ -931,6 +1016,10 @@ type SceneSections = {
   transcript: React.ReactNode;
   visual: WindowData["visual"];
   summary: React.ReactNode;
+  narration?: string;
+  visualDescription?: string;
+  exchanges?: React.ReactNode;
+  citation?: string;
   source: React.ReactNode;
 };
 function SceneSectionsView({
@@ -958,7 +1047,18 @@ function SceneSectionsView({
   }
   const profile = (
     <>
-      {field("Scene description", "description")}
+      {sections.some((s) => s.narration) && (
+        <MetadataField
+          title="Scene narration"
+          entries={entries}
+          values={sections.map((s) => s.narration)}
+        />
+      )}
+      <MetadataField
+        title="Visual observations (VLM)"
+        entries={entries}
+        values={sections.map((s) => s.visualDescription)}
+      />
       {field("Subjects & objects", "subjects_and_objects", true)}
       {field("Actions", "actions", true)}
     </>
@@ -967,6 +1067,9 @@ function SceneSectionsView({
     <>
       <AlignedSection title="Dialogue summary" entries={entries}>
         {(_, i) => sections[i]?.summary || missing}
+      </AlignedSection>
+      <AlignedSection title="Selected dialogue exchanges" entries={entries}>
+        {(_, i) => sections[i]?.exchanges || missing}
       </AlignedSection>
       {field("Camera & shot", "camera_and_shot")}
       {field("Lighting & color", "lighting_and_color")}
@@ -988,12 +1091,22 @@ function SceneSectionsView({
       {(_, i) => sections[i]?.transcript || missing}
     </AlignedSection>
   );
+  const cited = sections.some((s) => s.citation) ? (
+    <AlignedSection
+      title="Evaluation evidence"
+      description="Provider citation for this scene window."
+      entries={entries}
+    >
+      {(_, i) => <TextValue value={sections[i]?.citation} />}
+    </AlignedSection>
+  ) : null;
   if (entries.length === 1) {
     return (
       <div className="scene-sections single-scene">
         {evidence}
         {transcript}
         <div className="scene-profile">
+          {cited}
           {profile}
           <div className="scene-artifacts">{sections[0].source}</div>
         </div>
@@ -1006,6 +1119,7 @@ function SceneSectionsView({
       <ColumnHeadings entries={entries} />
       {evidence}
       {transcript}
+      {cited}
       {profile}
       {sceneDetails}
       <AlignedSection title="Original artifacts" entries={entries}>
@@ -1018,12 +1132,14 @@ function ScenePanel({
   run,
   details,
   window: w,
+  citation,
   onSource,
   children,
 }: {
   run: Run;
   details: Details;
   window: WindowData;
+  citation?: string;
   onSource: () => void;
   children: (sections: SceneSections) => React.ReactNode;
 }) {
@@ -1093,7 +1209,66 @@ function ScenePanel({
       setSample(timedFrames[nearest].index);
     }
   }
+  const settings = sceneSettings(run, details);
+  const exchanges = selectedExchanges(w);
+  const selectedLines = exchanges.flat();
   const sections: SceneSections = {
+    citation,
+    narration: settings.narrated ? w.visual.description : undefined,
+    visualDescription:
+      w.visual.visual_description ??
+      (settings.narrated ? undefined : w.visual.description),
+    exchanges: (
+      <div className="selected-exchanges">
+        <p className="muted">
+          {settings.narrated
+            ? settings.fullVisual === true
+              ? "These exchanges are archived for inspection. Narration used the visual timeline without dialogue exchanges."
+              : settings.selected === true && settings.fullVisual === false
+                ? "Narration uses up to two current exchanges and one per earlier context window, in importance order."
+                : "These exchanges are archived for inspection. Their use in narration is not recorded in the available settings."
+            : "Exchanges selected from this window’s transcript."}
+        </p>
+        {exchanges.length ? (
+          exchanges.map((group, i) => (
+            <div className="exchange" key={i}>
+              <span className="eyebrow">
+                EXCHANGE {i + 1} · IMPORTANCE RANK
+              </span>
+              {group.map((line, j) => (
+                <button
+                  className="exchange-line"
+                  key={j}
+                  onClick={() => {
+                    setQuery("");
+                    setSpeaker("all");
+                    chooseTime(seconds(line.start_timestamp));
+                  }}
+                >
+                  <span className="mono">
+                    {String(line.start_timestamp)}
+                    {line.end_timestamp != null
+                      ? ` – ${line.end_timestamp}`
+                      : ""}
+                  </span>
+                  <span className="muted">
+                    {line.speaker || "UNKNOWN"}
+                    {Number.isInteger(line.line_id)
+                      ? ` · local line ${line.line_id}`
+                      : ""}
+                  </span>
+                  <p>{line.text}</p>
+                </button>
+              ))}
+            </div>
+          ))
+        ) : (
+          <p className="muted">
+            No selected exchanges exported for this window.
+          </p>
+        )}
+      </div>
+    ),
     frames: (
       <section className="frame-card">
         <div className="panel-heading">
@@ -1200,6 +1375,34 @@ function ScenePanel({
             Dialogue overlay
           </label>
         </div>
+        {w.sampling && (
+          <p className="panel-footnote">
+            Sampler: {w.sampling.sampled_frames ?? w.frames.length} samples ·
+            clip {w.sampling.clip_frames ?? "—"} frames at{" "}
+            {w.sampling.clip_fps ?? "—"} fps
+            {w.sampling.max_frames ? ` · limit ${w.sampling.max_frames}` : ""}
+          </p>
+        )}
+        {w.visualRecovery && (
+          <details className="visual-recovery">
+            <summary>
+              VLM response recovered ·{" "}
+              {String(w.visualRecovery.method || "Unknown method").replaceAll(
+                "_",
+                " ",
+              )}
+            </summary>
+            <p className="muted">
+              The model response needed JSON recovery during visual generation.
+            </p>
+            {Array.isArray(w.visualRecovery.invalid_responses) &&
+              w.visualRecovery.invalid_responses.map(
+                (response: string, i: number) => (
+                  <JsonCode key={i} text={String(response)} />
+                ),
+              )}
+          </details>
+        )}
         {w.frameError && <p className="inline-warning">{w.frameError}</p>}
         {frame?.recovered && (
           <p className="inline-warning">
@@ -1248,12 +1451,7 @@ function ScenePanel({
             shown.map((line, i) => (
               <button
                 key={i}
-                className={
-                  seconds(line.start_timestamp) <= time &&
-                  seconds(line.end_timestamp) > time
-                    ? "active"
-                    : ""
-                }
+                className={`${seconds(line.start_timestamp) <= time && seconds(line.end_timestamp) > time ? "active" : ""} ${selectedLines.some((selected) => matchingLine(line, selected)) ? "selected-exchange-line" : ""}`}
                 onClick={() => chooseTime(seconds(line.start_timestamp))}
               >
                 <span className="line-time">
@@ -1518,16 +1716,16 @@ function ComparisonSummary({
     (k) => JSON.stringify(run.config[k]) !== JSON.stringify(other.config[k]),
   );
   const valid =
-    evaluationState(run.score) === "valid" &&
-    evaluationState(other.score) === "valid";
+    !sourceMismatch(run, other) &&
+    scoreComparable(assessment(run), assessment(other));
   return (
     <details className="comparison-summary">
       <summary>
         {changed.length} metadata fields differ · {configKeys.length}{" "}
         configuration fields differ
         {valid
-          ? ` · overall score Δ B − A: ${(other.score!.overall - run.score!.overall).toFixed(2)}`
-          : " · quality delta unavailable"}
+          ? ` · RecSys score Δ B − A: ${(other.score!.overall - run.score!.overall).toFixed(2)}`
+          : " · RecSys score difference unavailable"}
       </summary>
       <div className="comparison-summary-body">
         <h3>Configuration differences</h3>

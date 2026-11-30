@@ -209,7 +209,8 @@ svg {
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(ellipse at 50% 40%, var(--soft-blue), transparent 65%), var(--bg);
+    radial-gradient(ellipse at 50% 40%, var(--soft-blue), transparent 65%),
+    var(--bg);
   position: relative;
 }
 .lock-brand {
@@ -3660,4 +3661,140 @@ h4,
   .dev-preview-banner {
     padding: 12px 18px;
   }
+}
+
+/* Imported reports and ranked scene evidence share the existing A/B row grid. */
+.evaluation-badges {
+  display: flex;
+  gap: 7px;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.assessment-group {
+  margin-top: 32px;
+}
+.findings,
+.selected-exchanges {
+  min-width: 0;
+  display: grid;
+  gap: 18px;
+}
+.finding-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.finding-filter select {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font: inherit;
+}
+.finding {
+  min-width: 0;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 12px;
+}
+.finding:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.finding > .badge {
+  justify-self: start;
+}
+.finding blockquote {
+  margin: 0;
+  border-left: 3px solid var(--line);
+  padding: 8px 16px;
+}
+.finding small {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.finding-evidence {
+  min-width: 0;
+  background: var(--surface-soft);
+  padding: 14px;
+  border-radius: 6px;
+}
+.finding-evidence .text-button {
+  background: none;
+  border: 0;
+  color: var(--blue);
+  text-align: left;
+  padding: 12px 0 0;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.finding-evidence button:disabled {
+  color: var(--muted);
+  cursor: default;
+  text-decoration: none;
+}
+.exchange {
+  min-width: 0;
+  border-left: 3px solid var(--line);
+  padding-left: 14px;
+  display: grid;
+  gap: 10px;
+}
+.exchange-line {
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 14px;
+  background: var(--surface-soft);
+  text-align: left;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.exchange-line:hover {
+  border-color: var(--blue);
+}
+.exchange-line .mono,
+.exchange-line .muted {
+  font-size: 13px;
+}
+.exchange-line p {
+  font-size: 15px;
+  line-height: 1.65;
+  margin: 0;
+}
+.transcript-lines > button.selected-exchange-line {
+  box-shadow: inset 3px 0 var(--blue);
+}
+.visual-recovery {
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.visual-recovery summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.visual-recovery > p {
+  margin: 12px 0;
+}
+.fingerprint {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px !important;
+  line-height: 1.6;
 }

@@ -1,7 +1,8 @@
 "use client";
 import { useState } from "react";
 import { Activity, Check, Film, Layers3 } from "lucide-react";
-import { evaluationState } from "@/lib/data";
+import { assessment, evaluationLabels } from "@/lib/evaluation";
+import { sceneSettings } from "@/lib/scene";
 import {
   AlignedSection,
   ColumnHeadings,
@@ -28,6 +29,7 @@ function Diagram({
 }) {
   const { run, details } = entry;
   const stages = run.result.stages || details.timings.stages || [];
+  const settings = sceneSettings(run, details);
   return (
     <section className="pipeline-canvas" aria-label="Pipeline data flow">
       <div className="pipeline-diagram">
@@ -58,20 +60,25 @@ function Diagram({
             <path d="M325 198 H370" />
             <path
               d="M510 198 H555"
-              className={run.config.visual_only ? "edge-muted" : ""}
+              className={settings.visualOnly ? "edge-muted" : ""}
             />
             <path d="M695 198 H740" />
             <path d="M880 198 H925" />
             <path d="M80 148 V45 H625 V148" className="edge-video" />
             <path d="M440 248 V290 H810 V248" className="edge-plot" />
-            <path d="M695 169 H716 V103 H650 V148" className="edge-memory" />
+            {settings.memory !== 0 && (
+              <path d="M695 169 H716 V103 H650 V148" className="edge-memory" />
+            )}
+            {settings.narrated && settings.context !== 0 && (
+              <path d="M880 169 H901 V75 H835 V148" className="edge-memory" />
+            )}
           </g>
           <g className="edge-labels" textAnchor="middle">
             <text x="350" y="135">
               Transcript
             </text>
             <text x="533" y="135">
-              {run.config.visual_only ? "Windows" : "Scene context"}
+              {settings.visualOnly ? "Windows" : "Scene context"}
             </text>
             <text x="718" y="266">
               Visual metadata
@@ -85,9 +92,21 @@ function Diagram({
             <text x="625" y="312" className="label-plot">
               Whole-video plot summary
             </text>
-            <text x="686" y="88" className="label-memory">
-              Previous-window memory
-            </text>
+            {settings.memory !== 0 && (
+              <text x="686" y="88" className="label-memory">
+                VLM context ·{" "}
+                {settings.memory === undefined
+                  ? "unknown"
+                  : settings.memory === null
+                    ? "all earlier windows"
+                    : `${settings.memory} windows`}
+              </text>
+            )}
+            {settings.narrated && settings.context !== 0 && (
+              <text x="848" y="60" className="label-memory">
+                Narration context · {settings.context ?? "?"} windows
+              </text>
+            )}
           </g>
         </svg>
         <div className="diagram-video">
@@ -114,7 +133,7 @@ function Diagram({
             <strong>{stageNames[name] || "Evaluation"}</strong>
             <span>
               {name === "evaluation"
-                ? evaluationState(run.score)
+                ? `Video: ${assessment(run, "understanding").state} · RecSys: ${assessment(run).state}`
                 : stages.find(
                     (s: { stage: string; status?: string }) => s.stage === name,
                   )?.status || "Not recorded"}
@@ -128,18 +147,23 @@ function Diagram({
 export function PipelineView({ entries }: { entries: ViewEntry[] }) {
   const [selected, setSelected] = useState("vlm");
   function description(entry: ViewEntry) {
+    const settings = sceneSettings(entry.run, entry.details);
     return (
       {
         audio:
           "Transcription, alignment and speaker diarization produce timestamped dialogue.",
         dialogue:
           "A generated plot and per-window dialogue descriptions are derived from the transcript.",
-        vlm: entry.run.config.visual_only
-          ? "Visual metadata is extracted from video windows and previous-window memory."
-          : "Visual metadata is extracted from video windows, dialogue descriptions and previous-window metadata.",
-        llm: "The generated plot and accumulated scene metadata are synthesized into a whole-video profile.",
+        vlm: settings.visualOnly
+          ? settings.memory === 0
+            ? "Visual observations are extracted from the current window’s sampled frames."
+            : "Visual observations are extracted from sampled frames with the recorded earlier-window context."
+          : "Visual metadata combines sampled frames, dialogue descriptions and the recorded earlier-window context.",
+        llm: settings.narrated
+          ? "Scene narration combines current visual observations and local dialogue context, followed by whole-video metadata synthesis."
+          : "The generated plot and accumulated scene metadata are synthesized into a whole-video profile.",
         evaluation:
-          "An external provider assesses the final profile and records scores and explanations.",
+          "An external provider independently assesses video understanding against scene evidence and RecSys metadata against the reference synopsis.",
       } as Record<string, string>
     )[selected];
   }
@@ -157,26 +181,96 @@ export function PipelineView({ entries }: { entries: ViewEntry[] }) {
       </div>
       <ColumnHeadings entries={entries} />
       <AlignedSection title="Configuration" entries={entries}>
-        {({ run }) => (
-          <dl className="device-details">
-            <div>
-              <dt>Analysis window</dt>
-              <dd>{run.config.interval_seconds || "—"} seconds</dd>
-            </div>
-            <div>
-              <dt>VLM memory</dt>
-              <dd>
-                {run.config.vlm_memory_scenes == null
-                  ? "All previous windows"
-                  : `${run.config.vlm_memory_scenes} windows`}
-              </dd>
-            </div>
-            <div>
-              <dt>Dialogue input</dt>
-              <dd>{run.config.visual_only ? "Disabled" : "Enabled"}</dd>
-            </div>
-          </dl>
-        )}
+        {(entry) => {
+          const { run, details } = entry;
+          const settings = sceneSettings(run, details);
+          return (
+            <dl className="device-details">
+              <div>
+                <dt>Analysis window</dt>
+                <dd>
+                  {details.vlm.interval_seconds ??
+                    (!run.historical
+                      ? run.config.interval_seconds
+                      : undefined) ??
+                    "—"}{" "}
+                  seconds
+                </dd>
+              </div>
+              <div>
+                <dt>VLM memory</dt>
+                <dd>
+                  {settings.memory === undefined
+                    ? "Not recorded"
+                    : settings.memory === null
+                      ? "All earlier windows"
+                      : `${settings.memory} windows`}
+                </dd>
+              </div>
+              <div>
+                <dt>VLM dialogue input</dt>
+                <dd>
+                  {settings.visualOnly === undefined
+                    ? "Not recorded"
+                    : settings.visualOnly
+                      ? "Disabled"
+                      : "Enabled"}
+                </dd>
+              </div>
+              <div>
+                <dt>Scene narration</dt>
+                <dd>
+                  {settings.narrated
+                    ? "Present in the timeline"
+                    : "No narrated timeline imported"}
+                </dd>
+              </div>
+              {settings.narrated && (
+                <>
+                  <div>
+                    <dt>Narration context</dt>
+                    <dd>{settings.context ?? "—"} earlier windows</dd>
+                  </div>
+                  <div>
+                    <dt>Narrator inputs</dt>
+                    <dd>
+                      {settings.fullVisual === true
+                        ? "Full visual timeline; selected exchanges retained for inspection"
+                        : settings.selected === true
+                          ? "Current visual observations, dialogue summary and selected exchanges; earlier summaries and top-ranked exchanges"
+                          : settings.fullVisual === undefined
+                            ? "Original narration settings unavailable"
+                            : "Current visual observations and dialogue summaries"}
+                    </dd>
+                  </div>
+                </>
+              )}
+              <div>
+                <dt>Archive identity</dt>
+                <dd>
+                  {run.identitySource || "local"} ·{" "}
+                  {run.manifest.run_id || run.importId}
+                </dd>
+              </div>
+              <div>
+                <dt>Source fingerprint</dt>
+                <dd className="fingerprint">
+                  {run.result.source_fingerprint ||
+                    run.attemptManifest?.source_fingerprint ||
+                    "Not recorded"}
+                </dd>
+              </div>
+              <div>
+                <dt>Settings hash</dt>
+                <dd className="fingerprint">
+                  {run.result.settings_hash ||
+                    run.attemptManifest?.settings_hash ||
+                    "Not recorded"}
+                </dd>
+              </div>
+            </dl>
+          );
+        }}
       </AlignedSection>
       <AlignedSection
         className="selected-stage"
@@ -189,7 +283,7 @@ export function PipelineView({ entries }: { entries: ViewEntry[] }) {
             <p className="long-text">{description(entry)}</p>
             <span className="badge">
               {selected === "evaluation"
-                ? evaluationState(entry.run.score)
+                ? `Video: ${evaluationLabels[assessment(entry.run, "understanding").state]} · RecSys: ${evaluationLabels[assessment(entry.run).state]}`
                 : entry.run.result.stages?.find(
                     (s: { stage: string }) => s.stage === selected,
                   )?.status || "Not recorded"}

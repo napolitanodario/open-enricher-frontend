@@ -23,7 +23,7 @@ export/
   runs/local/
     <experiment-or-run>/
       variant.json
-      run.json                   # optional, recommended for repeated runs
+      run.json                   # optional legacy identity file
       performance/               # optional hardware and operation metrics
         <video>.csv
         <video>_vram.csv
@@ -31,16 +31,27 @@ export/
       <video>/
         result.json
         score.json
+        video_understanding_score.json  # optional independent scene assessment
+        <video>_manifest.json     # optional accepted-artifact manifest
         timings.json
         <video>_audio.json
+        <video>_audio_language.json
         <video>_dialogue.json
         <video>_vlm.json
         <video>_vlm_frames.json   # optional
         <video>_llm.json
+      _previous/<video>.<archive-id>/  # retained per-video archives
+    loop_summary.json
     _cache/<video>/frames/<experiment>/scene_01/frame_01.jpg
 ```
 
-The importer retains the pipeline's JSON formats. It resolves repository-relative frame paths against imported files, including when selecting `local` directly with its `_cache` directory. Selecting only the run directory omits a sibling cache or synopsis: select their common parent to include them. Input may be incomplete; unavailable artifacts and malformed JSON produce notices while original files remain inspectable.
+The importer retains the pipeline’s JSON formats and supports older exports. `result.json.archive_id` identifies an execution, followed by the optional attempt manifest’s `attempt_id`, legacy `run.json.run_id`, then a session-local identity. Source fingerprints allow comparison of identical videos with different filenames. Conflicting fingerprints are shown when filenames match.
+
+Declared `archived_files`, `artifact_sha256` and attempt-manifest artifacts are checked against imported file bytes and sizes. Missing or conflicting artifacts produce notices. Corrupt and unaccepted stage files are excluded from their panels, while their raw files remain inspectable.
+
+Repository-relative and custom absolute cache paths resolve by their unique `_cache/<video>/frames/<known-scope>/...` suffix within the imported archive. Select a common parent that includes `_cache` and `synopsis` to retain images and references. Input may be incomplete; unavailable artifacts and malformed JSON produce notices.
+
+Retained archives under `<experiment>/_previous/` use their own JSON timings and recorded settings. The backend currently retains the per-video folder but overwrites experiment-level hardware CSVs and configuration snapshots on reruns. The viewer therefore excludes current CSVs, device snapshots and mutable experiment-scoped frames from historical runs. A historical `performance/` snapshot inside its own retained folder is supported. Original hardware samples cannot be recovered when the backend did not preserve them.
 
 JPEGs generated after a failed capture are also supported: include them under `_cache/<video>/frames/<experiment_id>/scene_01/frame_01.jpg` (or use a run ID instead of the experiment ID for immutable evidence), then reimport the folder. When a scene has no indexed samples, the viewer discovers `frame_<number>.jpg` / `.jpeg` files and orders them numerically, even if `_vlm_frames.json` is absent or records a capture error. An available recovered image suppresses the old capture error in the scene panel; the original JSON remains inspectable. Recovery never overrides conflicting scene boundaries. Without indexed timestamps, recovered images can be browsed but have no dialogue synchronization; timestamps are not guessed from filenames. An existing frame index retains its recorded timestamps.
 
@@ -50,19 +61,9 @@ Data stays in tab memory and is not uploaded or saved in a database. Refreshing 
 
 ### Repeated runs
 
-Prefer a different archive folder for every execution, containing `run.json`:
+Current OpenEnricher exports assign an `archive_id` to each per-video `result.json` and retain earlier video folders in `_previous`. Importing the same archive ID again asks whether to replace its artifacts. A new archive ID keeps repeated executions distinct, even under one configuration.
 
-```json
-{
-  "schema_version": 1,
-  "run_id": "20261029T103000Z-01-scene-context-a7c2",
-  "experiment_id": "01-scene-context",
-  "started_at": "2026-10-29T10:30:00Z",
-  "source_commit": "full pipeline commit SHA"
-}
-```
-
-The manifest is an optional proposed pipeline addition. Legacy archives get a visibly local identity based on import session and folder, so importing several snapshots keeps them distinct. Reimporting an existing stable run ID asks whether to replace it. To preserve historical evidence upstream, also store frames under immutable run-specific paths. The viewer cannot recover artifacts overwritten by the pipeline.
+Older snapshots can optionally supply `run.json` in the experiment directory with `run_id`, `experiment_id`, `started_at` and `source_commit`. Archives without either stable identifier receive a session-local identity. Frame evidence should use immutable archive- or attempt-scoped paths when it must survive a rerun.
 
 ### Interpreting evidence
 
@@ -102,7 +103,15 @@ See [DESIGN_PROPOSAL.md](DESIGN_PROPOSAL.md) for the agreed scope and proposed o
 
 ## Evaluation reports
 
-The **Evaluation** tab displays the generated plot summary, the imported reference synopsis and existing `score.json` reports generated by the OpenEnricher pipeline. The reference is shared when comparing the same video; conflicting imported reference texts remain visible in separate columns. Overview contains the whole-video metadata profile. It does not run evaluations or contact AI providers. Realtime evaluation is deferred and outside the current scope. See [docs/EVALUATION.md](docs/EVALUATION.md) for the supported workflow.
+The **Evaluation** tab contains the reference synopsis, generated plot, RecSys assessment (`score.json`) and independent video-understanding assessment (`video_understanding_score.json`). Findings link to the cited scene window and retain source quotes. Reports with conflicting content fingerprints are excluded from score comparisons. See [docs/EVALUATION.md](docs/EVALUATION.md) for states, provenance verification and citations.
+
+## Narration and scene evidence
+
+Scenes separates LLM scene narration (`description` in a narrated timeline), original VLM observations (`visual_description`) and local dialogue summaries (`dialogue_description` or dialogue scene `description`). Earlier exports retain their original scene descriptions. Narration is detected from the timeline rather than configuration alone.
+
+Selected `dialogue_exchanges` retain importance order, local line IDs, exact timestamps, speaker labels and text. Clicking an utterance selects its inspection time and nearest sampled frame; transcript highlights match time and text across window-local IDs. Full-visual narration settings distinguish exchanges retained for inspection from inputs used by the narrator.
+
+Frame sampling details and `visual_recovery` diagnostics show the actual sampled evidence and invalid VLM responses, including repeated frame timestamps. Audio language and generated-metadata language are displayed separately. Pipeline uses the recorded VLM memory and narration context; Performance labels scene narration and dialogue-summary retries without inventing extra measured spans. Dedicated views for BaSSL, TalkNet, Q-Former and InsightFace are outside this update.
 
 ## Link after GitHub Pages deployment
 

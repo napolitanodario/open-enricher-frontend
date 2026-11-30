@@ -25,6 +25,13 @@ const stageNames: Record<string, string> = {
   vlm: "Visual understanding",
   llm: "Metadata synthesis",
 };
+const operationNames: Record<string, string> = {
+  scene_narrate: "Scene narration",
+  scene_summary_retry: "Dialogue summary retry",
+};
+function operationLabel(name: string) {
+  return operationNames[name] || name.replaceAll("_", " ");
+}
 function category(name: string) {
   return /load/.test(name)
     ? "load"
@@ -135,8 +142,8 @@ function PhaseBar({
                 key={op.key}
                 className={`trace-segment ${category(op.name)}`}
                 style={intervalStyle(interval, timed ? end : compositionEnd)}
-                aria-label={`${op.name}${op.window !== null ? ` window ${op.window}` : ""}: ${duration(op.seconds ?? NaN)}`}
-                title={`${op.name}${op.window !== null ? ` · window ${op.window}` : ""}\n${timed ? `${clock(interval.start)} – ${clock(interval.end)}\n` : ""}${duration(op.seconds ?? NaN)}`}
+                aria-label={`${operationLabel(op.name)}${op.window !== null ? ` window ${op.window}` : ""}: ${duration(op.seconds ?? NaN)}`}
+                title={`${operationLabel(op.name)}${op.window !== null ? ` · window ${op.window}` : ""}\n${timed ? `${clock(interval.start)} – ${clock(interval.end)}\n` : ""}${duration(op.seconds ?? NaN)}`}
                 onClick={() => {
                   if (timed && op.interval)
                     onCursor((op.interval.start + op.interval.end) / 2);
@@ -404,7 +411,7 @@ export function PerformanceView({
                   <div className="trace-phase-row" key={phase.key}>
                     <div className="trace-phase-label">
                       <i className={`phase-dot ${category(phase.name)}`} />
-                      <span>{phase.name.replaceAll("_", " ")}</span>
+                      <span>{operationLabel(phase.name)}</span>
                       {phase.window !== null && (
                         <span className="badge">Window {phase.window}</span>
                       )}
@@ -599,7 +606,7 @@ export function PerformanceView({
                       <td>
                         <span className="operation-stage">{row.stage}</span>
                         <strong>
-                          {row.name.replaceAll("_", " ")}
+                          {operationLabel(row.name)}
                           {row.window !== null ? ` · #${row.window}` : ""}
                         </strong>
                       </td>

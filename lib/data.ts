@@ -1,3 +1,6 @@
+import { auditArtifacts } from "./archive";
+import { checkEvaluation, type Evaluation } from "./evaluation";
+export { evaluationState } from "./evaluation";
 import {
   HardwareData,
   measurement,
@@ -21,6 +24,12 @@ export type Run = {
   files: SourceFile[];
   allFiles: SourceFile[];
   warnings: string[];
+  experimentFolder?: string;
+  historical?: boolean;
+  identitySource?: "archive" | "attempt" | "legacy" | "local";
+  attemptManifest?: Doc;
+  blockedFiles?: string[];
+  evaluations?: { metadata: Evaluation; understanding: Evaluation };
 };
 export type WindowData = {
   start: number;
@@ -30,6 +39,9 @@ export type WindowData = {
   frames: Doc[];
   windowNumber?: number;
   frameError?: string;
+  sceneId?: number;
+  visualRecovery?: Doc;
+  sampling?: Doc;
 };
 export type Details = {
   audio: Doc[];
@@ -40,6 +52,8 @@ export type Details = {
   hardware: HardwareData;
   windows: WindowData[];
   synopsis: string;
+  audioLanguage?: string;
+  metadataLanguage?: string;
   sources: SourceFile[];
   warnings: string[];
 };
@@ -61,30 +75,6 @@ export function duration(value: number): string {
   return value >= 60
     ? `${(value / 60).toFixed(1)} min`
     : `${value.toFixed(2)} s`;
-}
-export function evaluationState(
-  score: Doc | null,
-): "valid" | "failed" | "missing" {
-  if (!score) return "missing";
-  if (
-    score.error ||
-    score.parse_errors?.length ||
-    !Number.isFinite(score.overall) ||
-    score.overall < 1 ||
-    score.overall > 5
-  )
-    return "failed";
-  if (
-    score.dimensions &&
-    (typeof score.dimensions !== "object" ||
-      Array.isArray(score.dimensions) ||
-      Object.values(score.dimensions).some(
-        (d: any) =>
-          !d || !Number.isFinite(d.score) || d.score < 1 || d.score > 5,
-      ))
-  )
-    return "failed";
-  return "valid";
 }
 export function transcriptFor(audio: Doc[], start: number, end: number): Doc[] {
   return audio.filter(
@@ -163,9 +153,14 @@ export async function importFiles(
     const files = allFiles.filter(
       (s) => s.path.slice(0, s.path.lastIndexOf("/")) === folder,
     );
-    const parent = folder.slice(0, folder.lastIndexOf("/"));
+    const historical = folder.includes("/_previous/");
+    const parent = historical
+      ? folder.split("/_previous/")[0]
+      : folder.slice(0, folder.lastIndexOf("/"));
     const find = (path: string) => allFiles.find((s) => s.path === path);
-    const manifest = object(await json(find(`${parent}/run.json`), warnings));
+    const manifest = historical
+      ? {}
+      : object(await json(find(`${parent}/run.json`), warnings));
     const config = object(await json(find(`${parent}/variant.json`), warnings));
     for (const key of [
       "run_id",
@@ -222,11 +217,89 @@ export async function importFiles(
         ?.replace(/_(audio|dialogue|vlm|llm)\.json$/, "") ||
       folder.split("/").pop() ||
       "Unknown video";
+    const attemptManifest = object(
+      await json(
+        files.find((s) => s.path.endsWith("_manifest.json")),
+        warnings,
+      ),
+    );
+    const blockedFiles = await auditArtifacts(
+      files,
+      result,
+      attemptManifest,
+      warnings,
+    );
     const scoreValue = await json(
       files.find((s) => s.path.endsWith("/score.json")),
       warnings,
     );
     const score = scoreValue && !Array.isArray(scoreValue) ? scoreValue : null;
+    const understanding = object(
+      await json(
+        files.find((s) => s.path.endsWith("/video_understanding_score.json")),
+        warnings,
+      ),
+    );
+    const synopsisCandidates = allFiles.filter((s) =>
+      s.path.endsWith(`/synopsis/${video}_summary.txt`),
+    );
+    const loopSource =
+      find(`${parent.split("/").slice(0, -1).join("/")}/loop_summary.json`) ||
+      find(`${parent}/loop_summary.json`);
+    const loopDocument = historical ? null : await json(loopSource, warnings);
+    const loop = Array.isArray(loopDocument)
+      ? loopDocument.find(
+          (row: Doc) =>
+            row?.experiment_id ===
+            (config.experiment_id || parent.split("/").pop()),
+        )
+      : object(loopDocument);
+    const loopResult = Array.isArray(loop?.results)
+      ? loop.results.find((row: Doc) => row?.video === video)
+      : undefined;
+    const deferred =
+      loop?.status === "metadata_complete" &&
+      Array.isArray(loop.evaluation) &&
+      loop.evaluation.length === 0 &&
+      !!loopResult &&
+      (!result.archive_id || loopResult.archive_id === result.archive_id);
+    const evaluate = async (report: Doc | null, name: string) => {
+      const checked = await checkEvaluation(
+        report,
+        files,
+        synopsisCandidates.length === 1 ? synopsisCandidates[0] : undefined,
+        blockedFiles,
+        deferred,
+      );
+      if (blockedFiles.some((path) => path.endsWith(`/${name}`))) {
+        checked.state = "stale";
+        checked.notices.push("The report failed archive integrity checks.");
+      }
+      return checked;
+    };
+    const evaluations = {
+      metadata: await evaluate(score, "score.json"),
+      understanding: await evaluate(
+        Object.keys(understanding).length ? understanding : null,
+        "video_understanding_score.json",
+      ),
+    };
+    const identitySource =
+      typeof result.archive_id === "string" && result.archive_id
+        ? "archive"
+        : typeof attemptManifest.attempt_id === "string" &&
+            attemptManifest.attempt_id
+          ? "attempt"
+          : manifest.run_id
+            ? "legacy"
+            : "local";
+    if (identitySource === "archive") manifest.run_id = result.archive_id;
+    else if (identitySource === "attempt")
+      manifest.run_id = attemptManifest.attempt_id;
+    if (historical)
+      warnings.push(
+        "Retained archive: variant.json belongs to the current experiment. Recorded artifact settings take precedence; the original configuration snapshot may be unavailable. Hardware CSVs from the current execution are excluded.",
+      );
     if (!config.experiment_id)
       config.experiment_id =
         manifest.experiment_id ||
@@ -249,6 +322,12 @@ export async function importFiles(
       files,
       allFiles,
       warnings,
+      experimentFolder: parent,
+      historical,
+      identitySource,
+      attemptManifest,
+      blockedFiles,
+      evaluations,
     });
   }
   if (!runs.length)
@@ -260,19 +339,42 @@ export async function importFiles(
 export function findFrame(run: Run, path: string): SourceFile | undefined {
   const target = normalize(path);
   if (!target || target.split("/").includes("..")) return undefined;
-  const cachePath = target.startsWith("runs/local/_cache/")
-    ? `${archiveRoot(run)}/${target.slice("runs/local/".length)}`
-    : undefined;
-  const matches = run.allFiles.filter(
-    (s) =>
-      s.path === target ||
-      s.path.endsWith(`/${target}`) ||
-      s.path === cachePath,
+  const base = `${archiveRoot(run)}/_cache/${run.video}/frames/`;
+  const cachePart = target.match(
+    /(?:^|\/)_cache\/([^/]+)\/frames\/([^/]+)\/(scene_\d+\/frame_\d+\.jpe?g)$/i,
   );
+  const scopes = [
+    run.manifest.run_id,
+    run.attemptManifest?.attempt_id,
+    ...(run.historical ? [] : [run.config.experiment_id]),
+  ].filter(Boolean);
+  const cachePath =
+    cachePart && cachePart[1] === run.video && scopes.includes(cachePart[2])
+      ? `${base}${cachePart[2]}/${cachePart[3]}`
+      : undefined;
+  const matches = run.allFiles.filter((source) => {
+    const own = source.path.startsWith(`${run.folder}/`);
+    const importedCache = source.path.startsWith(base);
+    const validScope =
+      importedCache &&
+      scopes.some((scope) => source.path.startsWith(`${base}${scope}/`));
+    return (
+      !run.blockedFiles?.includes(source.path) &&
+      (own || validScope) &&
+      (source.path === target ||
+        source.path.endsWith(`/${target}`) ||
+        source.path === cachePath)
+    );
+  });
   return matches.length === 1 ? matches[0] : undefined;
 }
 function archiveRoot(run: Run): string {
-  return run.folder.split("/").slice(0, -2).join("/");
+  return (
+    run.experimentFolder || run.folder.slice(0, run.folder.lastIndexOf("/"))
+  )
+    .split("/")
+    .slice(0, -1)
+    .join("/");
 }
 
 // Later frame exports may leave the failed capture manifest untouched.
@@ -281,7 +383,11 @@ function archiveRoot(run: Run): string {
 function recoverFrames(run: Run, windows: WindowData[], document: Doc) {
   const spans: Doc[] = Array.isArray(document.spans) ? document.spans : [];
   const base = `${archiveRoot(run)}/_cache/${run.video}/frames/`;
-  const scopes = [run.manifest.run_id, run.config.experiment_id].filter(
+  const scopes = [
+    run.manifest.run_id,
+    run.attemptManifest?.attempt_id,
+    ...(run.historical ? [] : [run.config.experiment_id]),
+  ].filter(
     (scope): scope is string =>
       typeof scope === "string" &&
       !!scope &&
@@ -363,6 +469,23 @@ export function mergeWindows(
       start,
       end,
       windowNumber: index + 1,
+      sceneId: vs.includes(visual)
+        ? vlm.scene_timeline.indexOf(visual) + 1
+        : undefined,
+      visualRecovery:
+        frameSpan?.visual_recovery &&
+        typeof frameSpan.visual_recovery === "object"
+          ? frameSpan.visual_recovery
+          : undefined,
+      sampling: frameSpan
+        ? {
+            clip_frames: frameSpan.clip_frames,
+            clip_fps: frameSpan.clip_fps,
+            sampled_frames: frameSpan.sampled_frames,
+            sample_fps: frames.sample_fps,
+            max_frames: frames.max_frames,
+          }
+        : undefined,
       dialogue: ds.length ? d : {},
       visual,
       frames: Array.isArray(frameSpan?.frames)
@@ -390,12 +513,15 @@ export function mergeWindows(
 }
 export async function loadDetails(run: Run): Promise<Details> {
   const warnings = [...run.warnings];
+  const trustedFiles = run.files.filter(
+    (source) => !run.blockedFiles?.includes(source.path),
+  );
   const read = async (suffix: string) =>
     json(
-      run.files.find((s) => s.path.endsWith(suffix)),
+      trustedFiles.find((s) => s.path.endsWith(suffix)),
       warnings,
     );
-  const [a, d, v, p, f, t] = await Promise.all(
+  const [a, d, v, p, f, t, language] = await Promise.all(
     [
       "_audio.json",
       "_dialogue.json",
@@ -403,6 +529,7 @@ export async function loadDetails(run: Run): Promise<Details> {
       "_llm.json",
       "_vlm_frames.json",
       "/timings.json",
+      "_audio_language.json",
     ].map(read),
   );
   const dialogue = object(d),
@@ -411,7 +538,7 @@ export async function loadDetails(run: Run): Promise<Details> {
   let timings = object(t);
   if (!Array.isArray(timings.stages)) {
     const docs = await Promise.all(
-      run.files
+      trustedFiles
         .filter((s) => s.path.endsWith("_timings.json"))
         .map((s) => json(s, warnings)),
     );
@@ -439,19 +566,23 @@ export async function loadDetails(run: Run): Promise<Details> {
         : [],
     }));
   // CSVs live beside the per-video directories, scoped to this exact archive.
-  const parent = run.folder.slice(0, run.folder.lastIndexOf("/"));
-  const performanceSources = run.allFiles.filter((source) =>
-    [
-      `${parent}/performance/${run.video}.csv`,
-      `${parent}/performance/${run.video}_vram.csv`,
-      // Individual-file selection retains one video's files in a flat folder.
-      ...(run.folder === "local-import/single-run/video"
-        ? [
-            `${run.folder}/${run.video}.csv`,
-            `${run.folder}/${run.video}_vram.csv`,
-          ]
-        : []),
-    ].includes(source.path),
+  const parent = run.historical
+    ? run.folder
+    : run.experimentFolder || run.folder.slice(0, run.folder.lastIndexOf("/"));
+  const performanceSources = run.allFiles.filter(
+    (source) =>
+      !run.blockedFiles?.includes(source.path) &&
+      [
+        `${parent}/performance/${run.video}.csv`,
+        `${parent}/performance/${run.video}_vram.csv`,
+        // Individual-file selection retains one video's files in a flat folder.
+        ...(run.folder === "local-import/single-run/video"
+          ? [
+              `${run.folder}/${run.video}.csv`,
+              `${run.folder}/${run.video}_vram.csv`,
+            ]
+          : []),
+      ].includes(source.path),
   );
   const hardware: HardwareData = { spans: [], samples: [] };
   const deviceSource = run.allFiles.find(
@@ -611,16 +742,22 @@ export async function loadDetails(run: Run): Promise<Details> {
     hardware,
     windows,
     synopsis,
+    audioLanguage:
+      typeof object(language).language === "string"
+        ? object(language).language
+        : undefined,
+    metadataLanguage:
+      typeof (vlm.metadata_language ?? dialogue.metadata_language) === "string"
+        ? (vlm.metadata_language ?? dialogue.metadata_language)
+        : undefined,
     sources: [
       ...run.files,
       ...performanceSources.filter((s) => !run.files.includes(s)),
       ...(deviceSource ? [deviceSource] : []),
       ...run.allFiles.filter(
         (s) =>
-          s.path ===
-            `${run.folder.slice(0, run.folder.lastIndexOf("/"))}/variant.json` ||
-          s.path ===
-            `${run.folder.slice(0, run.folder.lastIndexOf("/"))}/run.json`,
+          s.path === `${run.experimentFolder || parent}/variant.json` ||
+          s.path === `${run.experimentFolder || parent}/run.json`,
       ),
       ...synopsisCandidates,
     ],
